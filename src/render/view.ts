@@ -165,7 +165,11 @@ export class WorldView {
     const n = 1500; const pos = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) { pos[i * 3] = (hash(i) - 0.5) * 4; pos[i * 3 + 1] = hash(i * 2.1) * 3; pos[i * 3 + 2] = (hash(i * 3.7) - 0.5) * 4; }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    this.rain = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xaac4d8, size: 0.012, transparent: true, opacity: 0.6 }));
+    // 丸い水滴（四角い点にならないように、ぼかした円を貼る）
+    const cv = document.createElement('canvas'); cv.width = cv.height = 32; const cx = cv.getContext('2d')!;
+    const gr = cx.createRadialGradient(16, 16, 0, 16, 16, 16); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.6)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    cx.fillStyle = gr; cx.fillRect(0, 0, 32, 32);
+    this.rain = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xaac4d8, size: 0.012, transparent: true, opacity: 0.6, map: new THREE.CanvasTexture(cv), depthWrite: false }));
     this.rain.visible = false; this.rain.frustumCulled = false; this.scene.add(this.rain);
   }
 
@@ -398,10 +402,12 @@ export class WorldView {
     this.rain.visible = wet && this.mode !== 'underground';
     if (this.rain.visible) {
       const snow = this.weather === 'snow';
-      (this.rain.material as THREE.PointsMaterial).color.set(snow ? 0xffffff : 0xaac4d8); (this.rain.material as THREE.PointsMaterial).size = snow ? 0.02 : 0.012;
-      const pa = this.rain.geometry.attributes.position as THREE.BufferAttribute; const sp = (snow ? 0.6 : this.weather === 'heavy' || this.weather === 'storm' ? 6 : 4) * dt;
+      // 雨の範囲と粒の大きさは、カメラの距離に合わせる（近くで見ても粒が画面を覆わない）
+      const rs = Math.max(0.01, Math.min(3, this.dist * 0.8));
+      (this.rain.material as THREE.PointsMaterial).color.set(snow ? 0xffffff : 0xaac4d8); (this.rain.material as THREE.PointsMaterial).size = (snow ? 0.02 : 0.008) * rs;
+      const pa = this.rain.geometry.attributes.position as THREE.BufferAttribute; const sp = (snow ? 0.6 : this.weather === 'heavy' || this.weather === 'storm' ? 6 : 4) * dt; // 箱の中での落ち方（箱ごと拡大縮小する）
       for (let i = 0; i < pa.count; i++) { let y = pa.getY(i) - sp; if (y < 0) y += 3; pa.setY(i, y); if (snow) pa.setX(i, pa.getX(i) + Math.sin(this.time.value + i) * 0.002); }
-      pa.needsUpdate = true; this.rain.position.set(this.target.x, this.target.y, this.target.z); this.rain.scale.setScalar(Math.max(0.3, Math.min(3, this.dist)));
+      pa.needsUpdate = true; this.rain.position.set(this.target.x, this.target.y, this.target.z); this.rain.scale.setScalar(rs);
     }
   }
 
