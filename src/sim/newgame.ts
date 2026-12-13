@@ -36,7 +36,7 @@ export function compatible(sp: AntSpecies, start: StartMethod): boolean {
 export function defaultSettings(tutorial: boolean): Settings {
   return {
     autoPause: { queenDeath: true, favDeath: true, invasion: true, flight: true, disaster: true, playerExtinct: true, huntStart: false, disease: false },
-    huntSlowdown: true, realtimeLink: true, awayMaxDays: 30, awayProgress: 'limited', quality: 'auto', sound: true, tutorial,
+    huntSlowdown: true, realtimeLink: true, awayMaxDays: 30, awayProgress: 'limited', quality: 'auto', sound: true, tutorial, growth: 4,
   };
 }
 

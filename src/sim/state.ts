@@ -224,6 +224,8 @@ export interface Settings {
   quality: 'low' | 'standard' | 'high' | 'ultra' | 'auto';
   sound: boolean;
   tutorial: boolean;
+  /** 子（卵・幼虫・蛹）の育つ速さ。1=資料どおりの日数、4=4倍速（ゲーム向け。古いセーブは未設定→4） */
+  growth?: number;
 }
 
 export interface GameState {

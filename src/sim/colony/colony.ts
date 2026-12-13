@@ -72,6 +72,12 @@ export function nestTemp(c: Colony, ctx: Ctx): number {
  * 巣の中（子・休んでいる個体）の温度の目安。種のデータの tempC は「外で活動できる温度」なので、
  * 砂漠のアリ（活動の下限40℃など）でも巣の中はもっと低い温度で暮らせる（ゲーム上の設定）。
  */
+/** 子の育つ速さの倍率（設定。資料どおりは1） */
+export function growthOf(ctx: Ctx): number { const g = ctx.s.settings.growth; return g && g > 0 ? g : 4; }
+
+/** 通路の半径（cm）。働きアリの体長の約3割（ゲーム上の設定） */
+export function tunnelRadiusCm(sp: AntSpecies): number { return Math.max(0.05, sp.lengthMm.worker[1] / 10 * 0.3); }
+
 export function nestMinT(sp: AntSpecies): number { return Math.min(sp.tempC.min, 18); }
 export function nestMaxT(sp: AntSpecies): number { return Math.min(sp.tempC.max, 40); }
 
@@ -94,7 +100,7 @@ export function firstWorkerEta(c: Colony, ctx: Ctx): number | null {
   const sp = speciesOf(c);
   const raw = devTempF(sp, nestTemp(c, ctx));
   if (raw < 0.05) return -1; // 寒さで発育が止まっている（冬越し）
-  const tf = Math.max(0.3, raw);
+  const tf = Math.max(0.3, raw) * growthOf(ctx);
   const order = { egg: 0, larva: 1, pupa: 2 } as const;
   let best = Infinity;
   for (const b of c.brood) {
@@ -344,7 +350,7 @@ function feedHour(c: Colony, sp: AntSpecies, k: Counts, tNest: number, dormant: 
   const rWater = needWater > 0 ? waterGot / needWater : 1;
   const rLarva = needProtLarva > 0 ? protL / needProtLarva : 1;
   // 幼虫の栄養を蓄積（1齢あたり）
-  for (const b of c.brood) if (b.stage === 'larva') b.nutrition += rLarva / Math.max(1, sp.devDays.larva * 24) * 1.0;
+  for (const b of c.brood) if (b.stage === 'larva') b.nutrition += rLarva / Math.max(1, sp.devDays.larva * 24 / growthOf(ctx)) * 1.0;
   // 個体の満腹度（1時間で目標へ近づける。役割で少し差）
   const rProtQ = needProtQueen > 0 ? protQ / needProtQueen : 1;
   c.agg.health = Math.max(0, Math.min(1, c.agg.health + (rCarb > 0.6 ? 0.002 : -0.01)));
@@ -361,7 +367,8 @@ function layEggs(c: Colony, sp: AntSpecies, k: Counts, tNest: number, ctx: Ctx) 
   const sat = (c as Colony & { _sat?: { protQ: number } })._sat?.protQ ?? 1;
   const tf = devTempF(sp, tNest);
   if (tf <= 0) return;
-  const mature = k.worker + k.major >= Math.max(30, sp.colony.typical[0] * 0.3);
+  // 繁殖虫（羽アリ）は、創設から半年以上たって十分に大きくなったコロニーだけが育てる（多くの種で最初の羽アリは2年目以降：ゲーム上は短めに設定）
+  const mature = k.worker + k.major >= Math.max(40, sp.colony.typical[0] * 0.3) && (ctx.now - c.founded >= 180 * MIN_PER_DAY || k.worker + k.major >= sp.colony.typical[0]);
   const m = ctx.env.month;
   // 繁殖虫を育てる時期：結婚飛行の2〜4か月前（春に飛ぶ種は前年の夏〜秋）
   const fm = sp.flightMonths.length ? sp.flightMonths[0] : 0;
@@ -413,7 +420,7 @@ function addCohort(c: Colony, mother: AntRecord, sex: 'F' | 'M', n: number, fert
 
 function developBrood(c: Colony, sp: AntSpecies, k: Counts, tNest: number, dormant: boolean, ctx: Ctx) {
   const rng = ctx.rng;
-  const tf = devTempF(sp, tNest);
+  const tf = devTempF(sp, tNest) * growthOf(ctx);
   const nurses = c.detail === 'full' ? c.ants.filter((a) => a.role === 'nurse').length + (c.slaves ?? 0) * 0.3 + (c.hostWorkers ?? 0) * 0.5 : (k.worker + k.major) * 0.3;
   const queenCare = k.worker + k.major < 10 ? 1 : 0; // 創設期の女王は自分でも世話をする
   const others = (k.worker + k.major) - (c.detail === 'full' ? c.ants.filter((a) => a.role === 'nurse').length : (k.worker + k.major) * 0.3);
@@ -524,9 +531,9 @@ function nestHour(c: Colony, sp: AntSpecies, n: Nest, k: Counts, ctx: Ctx) {
   const rng = ctx.rng; const w = ctx.w;
   const diggers = c.detail === 'full' ? c.ants.filter((a) => a.role === 'digger') : [];
   const digPow = (c.detail === 'full' ? diggers.length : (k.worker + k.major) * 0.1) * Math.pow(avgMass(c), 0.7) * 0.02;
-  if (c.policy.autoDig || c.policy.autoAll) expandPlan(n, sp, k.adults + k.brood * 0.3, w, rng);
+  if (c.policy.autoDig || c.policy.autoAll) expandPlan(n, sp, k.adults + k.brood * 0.3, w, rng, false, k.worker + k.major);
   if (digPow > 0 && activityLevel(sp, ctx) > 0) {
-    const r = digStep(n, w, digPow);
+    const r = digStep(n, w, digPow, tunnelRadiusCm(sp));
     if (r.dug > 0 && diggers.length) { const per = r.dug / diggers.length; for (const d of diggers) { d.activity.dugCm3 += per; d.exp[EXP_I.dig] += 0.05; } }
     for (const ch of r.finished) if (c.player) ctx.log({ kind: 'nest', text: `巣に新しい部屋ができました（${chamberName(ch.kind)}）`, colony: c.id });
   }
@@ -635,7 +642,8 @@ export function dailyColony(c: Colony, ctx: Ctx) {
     a.fatigue = Math.max(0, a.fatigue - 0.3);
     a.stress = Math.max(0, Math.min(1, a.stress * 0.8 + (a.hunger < 0.3 ? 0.1 : 0) + (a.injuries.body > 0.3 ? 0.05 : 0) + (c.nests[0]?.flood ?? 0) * 0.2));
     // 役割の見直し（完全自動または自動の個体）
-    const nr = chooseRole(a, sp, ctx.now, needs);
+    const autoWorker = (a.caste === 'worker' || a.caste === 'major') && !a.roleLocked && a.policy === 'auto';
+    const nr = autoWorker ? a.role : chooseRole(a, sp, ctx.now, needs); // 自動の働きアリは後でまとめて割り振る
     if (nr !== a.role) { if (a.fav) addLog(a, ctx.now, `役割が変わった：${roleText(a.role)}→${roleText(nr)}`); a.role = nr; }
     // 仕事による経験（統計計算分）
     if (a.role === 'nurse') { a.exp[EXP_I.nurse] += 0.5; a.activity.brood += k.brood > 0 ? 1 : 0; }
@@ -649,18 +657,51 @@ export function dailyColony(c: Colony, ctx: Ctx) {
       if (a.history.length > 60) a.history.shift();
     }
   }
-  // 小さなコロニー：最初の小さな働きアリ（ナニティック）はすぐに外へ餌を取りに出る（育児だけでは食料が入らない）
-  const ws = c.ants.filter((a) => (a.caste === 'worker' || a.caste === 'major') && !a.roleLocked && a.policy === 'auto');
-  const wn = k.worker + k.major;
-  if (wn > 0 && wn <= 30) {
-    const out = c.ants.filter((a) => a.role === 'forager' || a.role === 'hunter').length;
-    const want = Math.max(1, Math.round(wn * 0.4));
-    const cand = ws.filter((a) => a.role !== 'forager' && a.role !== 'hunter').sort((x, y) => ageDays(y, ctx.now) - ageDays(x, ctx.now));
-    for (let i = 0; i < want - out && i < cand.length; i++) cand[i].role = sp.dietMix.prey > 0.5 && sp.huntActs.length > 2 ? 'hunter' : 'forager';
-  }
+  assignRoleQuotas(c, sp, k, needs, ctx);
   // 精子の枯渇した女王（産雄のみ）を記録
   for (const q of reproductives(c)) if (q.sperm !== undefined && q.sperm <= 0 && q.mates?.length && c.player && rng.chance(0.05)) ctx.log({ kind: 'queen', text: `${q.name ?? '女王#' + q.id} の貯精嚢の精子が尽きかけています`, colony: c.id });
   void k;
+}
+/**
+ * 役割の割り振り：必要の大きさに比例した人数を、年齢の順（若い＝巣の中、年長＝外）に配る（年齢多型）。
+ * 1匹ずつ一番よい役割を選ぶと全員が同じ仕事になるため、コロニー全体で人数を分ける（割合はゲーム上の設定）。
+ * 小さなコロニーでは、最初の働きアリ（ナニティック）の約4割がすぐ外へ餌を取りに出る。
+ */
+function assignRoleQuotas(c: Colony, sp: AntSpecies, k: Counts, needs: Record<Role, number>, ctx: Ctx) {
+  const ws = c.ants.filter((a) => (a.caste === 'worker' || a.caste === 'major') && !a.roleLocked && a.policy === 'auto' && !(a.infection && a.infection.level > 0.5));
+  if (!ws.length) return;
+  const canHunt = sp.huntActs.length > 2 && sp.dietMix.prey >= 0.05;
+  const w: Partial<Record<Role, number>> = {
+    nurse: k.brood > 0 ? needs.nurse : 0.05, digger: needs.digger, cleaner: needs.cleaner * 0.5, farmer: needs.farmer,
+    guard: needs.guard * 0.6, scout: needs.scout * 0.5, hunter: canHunt ? needs.hunter : 0, forager: needs.forager, reserve: needs.reserve * 0.5,
+  };
+  const wn = k.worker + k.major;
+  const outside = (w.forager ?? 0) + (w.hunter ?? 0);
+  let total = Object.values(w).reduce((s, v) => s + (v ?? 0), 0);
+  if (wn <= 30 && total > 0 && outside / total < 0.4) { const add = (0.4 * total - outside) / 0.6; w.forager = (w.forager ?? 0) + add; total += add; }
+  const quota: Partial<Record<Role, number>> = {};
+  for (const r of Object.keys(w) as Role[]) quota[r] = Math.round(((w[r] ?? 0) / Math.max(0.001, total)) * ws.length);
+  // 大型の兵隊は先に防衛へ
+  const pool = [...ws].sort((x, y) => ageDays(x, ctx.now) / x.lifespanDays - ageDays(y, ctx.now) / y.lifespanDays); // 若い順
+  const out: AntRecord[] = [];
+  const take = (role: Role, from: 'young' | 'old', filter?: (a: AntRecord) => boolean) => {
+    let n = quota[role] ?? 0;
+    while (n > 0 && pool.length) {
+      const i = from === 'young' ? pool.findIndex((a) => !filter || filter(a)) : (() => { for (let j = pool.length - 1; j >= 0; j--) if (!filter || filter(pool[j])) return j; return -1; })();
+      if (i < 0) break;
+      const a = pool.splice(i, 1)[0]; setRole(a, role); out.push(a); n--;
+    }
+    quota[role] = n;
+  };
+  const setRole = (a: AntRecord, r: Role) => { if (a.role !== r) { if (a.fav) addLog(a, ctx.now, `役割が変わった：${roleText(a.role)}→${roleText(r)}`); a.role = r; } };
+  take('guard', 'young', (a) => a.caste === 'major');
+  if (sp.morph.mand === 'crusher' || sp.morph.mand === 'leafcut') take('forager', 'young', (a) => a.caste === 'major');
+  take('nurse', 'young', (a) => a.caste !== 'major');
+  take('farmer', 'young'); take('nurse', 'young');
+  take('cleaner', 'young'); take('digger', 'young');
+  take('hunter', 'old'); take('forager', 'old'); take('scout', 'old'); take('guard', 'old'); take('reserve', 'old');
+  for (const a of pool) setRole(a, canHunt && sp.dietMix.prey > 0.5 ? 'hunter' : 'forager');
+  void out;
 }
 function roleText(r: Role): string { return ({ nurse: '育児', forager: '採集', hunter: '狩猟', digger: '掘削', guard: '防衛', cleaner: '清掃', scout: '偵察', farmer: '世話', reserve: '待機', reproductive: '繁殖' } as const)[r]; }
 

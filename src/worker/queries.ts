@@ -7,11 +7,11 @@ import type { AntRecord, Colony, PlayerOrder, Role, Tactic, Squad, ChamberKind, 
 import { CASTE_LABEL, ROLE_LABEL, EXP_LABEL, TACTIC_LABEL } from '../sim/state';
 import { ANT_BY_ID } from '../sim/data/ants';
 import { ORG_BY_ID, ORGANISMS } from '../sim/data/organisms';
-import { counts, speciesOf, mainNest, nestTemp, activityLevel, chamberName, firstWorkerEta } from '../sim/colony/colony';
+import { counts, speciesOf, mainNest, nestTemp, activityLevel, chamberName, firstWorkerEta, tunnelRadiusCm } from '../sim/colony/colony';
 import { abilities, overall, temperament, ageDays, expCap, legsLost, antennaeLost, ABILITY_KEYS, ABILITY_LABEL, addLog } from '../sim/colony/ant';
 import { genomeSummary, relatedness, homozygosity, TRAITS, isDiploidMale } from '../sim/colony/genetics';
 import { storeTotal, storeFill, FOOD_LABEL } from '../sim/colony/food';
-import { nestVolume, volPerAnt, planChamber, chamberVolumeCm3, entranceCount } from '../sim/colony/nest';
+import { nestVolume, volPerAnt, planChamber, chamberVolumeCm3, entranceCount, excavatedVolume } from '../sim/colony/nest';
 import { estimateHunt, fighterOf, conditionsAt, preyMass, STAGE_LABEL, type PreyStage } from '../sim/hunt/hunt';
 import { totalOrganisms } from '../sim/ecology/populations';
 import { WEATHER_LABEL, DISASTER_LABEL } from '../sim/world/climate';
@@ -159,9 +159,9 @@ function nest(sim: Sim) {
   const c = col(sim); if (!c) return null;
   const sp = speciesOf(c); const k = counts(c);
   return {
-    sp: sp.ja, nestsText: sp.nesting, need: r1(k.adults * volPerAnt(sp)), autoDig: c.policy.autoDig,
+    sp: sp.ja, tunnelRcm: tunnelRadiusCm(sp), foodMg: r1(storeTotal(c.food)), wasteMg: r1(c.food.waste), seedy: sp.dietMix.seeds > 0.15, nestsText: sp.nesting, need: r1(k.adults * volPerAnt(sp)), autoDig: c.policy.autoDig,
     nests: c.nests.map((n) => ({
-      id: n.id, type: n.type, abandoned: !!n.abandoned, x: r1(n.x), y: r1(n.y), vol: r1(nestVolume(n)), temp: r1(n.tempC), hum: Math.round(n.humidity), flood: pct(n.flood), co2: pct(n.co2), entrances: entranceCount(n),
+      id: n.id, type: n.type, spoil: r1(excavatedVolume(n, tunnelRadiusCm(sp))), abandoned: !!n.abandoned, x: n.x, y: n.y, vol: r1(nestVolume(n)), temp: r1(n.tempC), hum: Math.round(n.humidity), flood: pct(n.flood), co2: pct(n.co2), entrances: entranceCount(n),
       chambers: n.chambers.map((ch) => ({ id: ch.id, kind: ch.kind, name: chamberName(ch.kind), x: ch.x, y: ch.y, z: r1(ch.z), r: r1(ch.r), dug: pct(Math.min(1, ch.dug)), flooded: pct(ch.flooded ?? 0), collapsed: !!ch.collapsed, vol: r1(chamberVolumeCm3(ch)) })),
       tunnels: n.tunnels.map((t) => ({ a: t.a, b: t.b, dug: pct(Math.min(1, t.dug)) })),
     })),

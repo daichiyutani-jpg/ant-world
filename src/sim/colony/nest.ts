@@ -57,35 +57,117 @@ export function createNest(id: number, sp: AntSpecies, type: NestType, x: number
   return n;
 }
 
-/** 必要な容積に足りなければ部屋の計画を追加する（自動の巣の設計図）。instant=true なら掘り終えた状態で作る */
-export function expandPlan(n: Nest, sp: AntSpecies, pop: number, w: World, rng: Rng, instant = false): number {
+/**
+ * 必要な容積に足りなければ部屋の計画を追加する（自動の巣の設計図）。instant=true なら掘り終えた状態で作る。
+ * 地中の巣は、縦に伸びる通路（立坑）と、そこから横に張り出す平たい部屋でできていて、
+ * 浅い部屋ほど大きく、深いほど小さい（巣の石膏型の研究で知られる一般的な形。数値はゲーム上の設定）。
+ * 掘り終えた部屋は、混んでくると少しずつ横へ広げる。
+ */
+export function expandPlan(n: Nest, sp: AntSpecies, pop: number, w: World, rng: Rng, instant = false, workers = pop): number {
   if (n.type === 'bivouac') return 0;
   const need = pop * volPerAnt(sp) * 1.25;
-  const planned = n.chambers.reduce((s, c) => s + chamberVolumeCm3(c), 0);
-  if (planned >= need) return 0;
+  const planned = n.chambers.reduce((s, c) => s + (c.collapsed ? 0 : chamberVolumeCm3(c)), 0);
+  const essential = essentialKinds(n, sp, workers);
+  if (planned >= need && !essential.length) return 0;
+  // 掘りかけの予定がまだ多い間は、次の予定を足さない（一度に少しずつ広げる）
+  if (!instant && n.chambers.filter((c) => c.dug < 1 && !c.collapsed).length >= 3) return 0;
   const sign = isArboreal(n.type) || n.type === 'rotten-wood' ? 1 : -1;
   const L = (sp.lengthMm.worker[1]) / 10;
   const bed = w.bedrockCm[patchIndex(w, n.x, n.y)];
-  const maxDepth = isUnderground(n.type) ? Math.min(bed - 5, sp.colony.max > 100000 ? 400 : sp.colony.max > 5000 ? 200 : 80) : 400;
-  const kinds = nextKinds(n, sp);
+  const maxDepth = isUnderground(n.type) ? Math.max(8, Math.min(bed - 5, sp.colony.max > 100000 ? 400 : sp.colony.max > 5000 ? 200 : 80)) : 400;
+  const rMax = (k: ChamberKind) => k === 'fungus' ? 18 : 3.6 * Math.max(0.6, L);
   let added = 0;
+  // 1) 掘り終えた部屋を横に広げる（実際の巣も、部屋は少しずつ大きくなる）
+  if (!instant && planned < need && rng.chance(0.4)) {
+    const cand = n.chambers.filter((c) => c.dug >= 1 && !c.collapsed && c.kind !== 'entrance' && c.r < rMax(c.kind));
+    if (cand.length) {
+      const c = rng.pick(cand);
+      const v0 = chamberVolumeCm3(c);
+      c.r = Math.min(rMax(c.kind), c.r * 1.15);
+      const v1 = chamberVolumeCm3(c);
+      c.dug = v0 / v1; c.planned = true; added += v1 - v0;
+      if (planned + added >= need) return added;
+    }
+  }
+  const kinds = planned >= need ? essential : [...essential, ...nextKinds(n, sp)];
+  let forced = essential.length;
+  const live = () => n.chambers.filter((c) => !c.collapsed);
   for (const kind of kinds) {
-    if (planned + added >= need) break;
-    const parent = n.chambers[Math.floor(rng.next() * n.chambers.length)];
-    const depthStep = (isUnderground(n.type) ? rng.range(3, 12) * Math.max(1, L) : rng.range(1, 6));
-    let z = parent.z + sign * depthStep;
+    if (planned + added >= need && forced <= 0) break;
+    forced--;
+    const all = live();
+    const inner = all.filter((c) => c.kind !== 'entrance');
+    if (kind === 'entrance') {
+      // 新しい出入口：浅い部屋から地表へ通路を掘り上げる
+      const top = inner.length ? inner.reduce((p, c) => (Math.abs(c.z) < Math.abs(p.z) ? c : p)) : all[0];
+      const c = addChamber(n, 'entrance', top.x + rng.range(-0.12, 0.12), n.y + rng.range(-0.1, 0.1), 0, Math.max(0.3, L * 0.5), instant ? 1 : 0, top.id);
+      added += chamberVolumeCm3(c);
+      continue;
+    }
+    const deepest = (inner.length ? inner : all).reduce((p, c) => (sign < 0 ? (c.z < p.z ? c : p) : (c.z > p.z ? c : p)));
+    const depthOf = (c: Chamber) => Math.abs(c.z);
+    const queenRoom = inner.find((c) => c.kind === 'queen');
+    const shallowest = inner.length ? inner.reduce((p, c) => (depthOf(c) < depthOf(p) ? c : p)) : all[0];
+    // 部屋の種類ごとの置き場所（実際の巣の一般的な傾向。ゲーム上の目安）：
+    // 卵・小さな幼虫は女王のそば／蛹は乾いて暖かい浅めの部屋／食料・種子は出入口に近い浅い部屋／
+    // ごみ（廃棄物）は生活の場から離れた横の奥／それ以外は縦の通路を深くしながら作る
+    const near: Partial<Record<ChamberKind, Chamber | undefined>> = { egg: queenRoom, larva: queenRoom, pupa: shallowest, food: shallowest, seed: shallowest, infirmary: undefined, waste: undefined };
+    const sideOnly = kind in near && inner.length > 0;
+    const down = !sideOnly && (!inner.length || inner.length < 2 || rng.chance(0.45) || kind === 'queen' || kind === 'fungus');
+    let parent: Chamber, z: number, x: number, y: number;
+    if (sideOnly) {
+      parent = near[kind] ?? rng.pick(inner);
+      const far = kind === 'waste' || kind === 'infirmary' ? rng.range(2.6, 3.6) : rng.range(1.3, 2.0);
+      const side = rng.chance(0.5) ? 1 : -1;
+      z = parent.z + sign * (kind === 'waste' ? rng.range(1, 4) : rng.range(-0.5, 1.2)) * Math.max(0.6, L);
+      if (sign < 0) z = Math.min(z, -2);
+      x = parent.x + side * ((parent.r + 2.5 * Math.max(0.6, L)) / 100) * far;
+      y = parent.y + rng.range(-0.01, 0.01);
+    } else if (down && depthOf(deepest) < maxDepth - 2) {
+      // 立坑を深くする：一番深い部屋の真下近くに次の段を作る
+      parent = deepest;
+      const step = isUnderground(n.type) ? rng.range(4, 10) * Math.max(0.8, L) : rng.range(1, 6);
+      z = parent.z + sign * step;
+      x = parent.x + rng.range(-0.015, 0.015); y = parent.y + rng.range(-0.01, 0.01);
+    } else {
+      // 横穴：今ある部屋から、ほぼ水平に部屋を張り出す
+      parent = rng.pick(inner.length ? inner : all);
+      z = parent.z + sign * rng.range(0, 1.5) * Math.max(0.6, L);
+      const side = rng.chance(0.5) ? 1 : -1;
+      x = parent.x + side * ((parent.r + 2.5 * Math.max(0.6, L)) / 100) * rng.range(1.3, 2.2);
+      y = parent.y + rng.range(-0.01, 0.01);
+    }
+    if (n.type === 'leaf-weave') { x = parent.x + rng.range(-0.5, 0.5); y = parent.y + rng.range(-0.5, 0.5); }
     if (sign < 0) z = Math.max(-maxDepth, z); else z = Math.min(maxDepth, z);
-    if (kind === 'entrance') z = 0;
     if (kind === 'queen' || kind === 'fungus') z = sign < 0 ? Math.min(z, -Math.min(maxDepth * 0.7, 30)) : z;
-    if (kind === 'waste') z = sign < 0 ? Math.max(z, -maxDepth) : z;
-    const spread = n.type === 'leaf-weave' ? 0.5 : 0.12;
-    const r = kind === 'fungus' ? rng.range(6, 15) : kind === 'entrance' ? Math.max(0.3, L * 0.5) : rng.range(1.2, 3) * Math.max(0.6, L);
-    const ex = kind === 'entrance' ? n.x + rng.range(-0.25, 0.25) : parent.x + rng.range(-spread, spread);
-    const ey = kind === 'entrance' ? n.y + rng.range(-0.25, 0.25) : parent.y + rng.range(-spread, spread);
-    const c = addChamber(n, kind, ex, ey, z, r, instant ? 1 : 0, kind === 'entrance' ? n.chambers[0].id : parent.id);
+    const depthF = isUnderground(n.type) ? Math.max(0.5, 1 - Math.abs(z) / maxDepth * 0.6) : 1;
+    const r = kind === 'fungus' ? rng.range(6, 15) : rng.range(1.4, 2.6) * Math.max(0.6, L) * depthF;
+    const c = addChamber(n, kind, x, y, z, r, instant ? 1 : 0, parent.id);
     added += chamberVolumeCm3(c);
   }
   return added;
+}
+
+/**
+ * コロニーの大きさに応じて、なければ作る部屋（容積が足りていても作る）。
+ * 創設室1つから始まり、働きアリが増えるにつれて食料・幼虫・蛹・卵・ごみ・休息・負傷個体の部屋に分かれていく
+ * （部屋の使い分けは資料で知られる一般的な傾向。何匹で作るかはゲーム上の目安）。
+ */
+function essentialKinds(n: Nest, sp: AntSpecies, workers: number): ChamberKind[] {
+  if (n.type === 'nomadic' || n.type === 'leaf-weave') return [];
+  const has = (k: ChamberKind) => n.chambers.some((c) => c.kind === k && !c.collapsed);
+  const seeds = sp.dietMix.seeds > 0.15;
+  const out: ChamberKind[] = [];
+  if (sp.nests.includes('fungus') && workers >= 5 && !has('fungus')) out.push('fungus');
+  if (workers >= 3 && !has(seeds ? 'seed' : 'food')) out.push(seeds ? 'seed' : 'food');
+  if (workers >= 8 && !has('larva')) out.push('larva');
+  if (workers >= 15 && !has('pupa')) out.push('pupa');
+  if (workers >= 25 && !has('egg')) out.push('egg');
+  if (workers >= 40 && !has('waste')) out.push('waste');
+  if (workers >= 40 && seeds && !has('food')) out.push('food');
+  if (workers >= 60 && !has('rest')) out.push('rest');
+  if (workers >= 120 && !has('infirmary')) out.push('infirmary');
+  return out;
 }
 
 /** 次に作る部屋の種類（足りない物から） */
@@ -117,8 +199,12 @@ export function planChamber(n: Nest, kind: ChamberKind, sp: AntSpecies, rng: Rng
   return addChamber(n, kind, parent.x + rng.range(-0.1, 0.1), parent.y + rng.range(-0.1, 0.1), z, r, 0, kind === 'entrance' ? n.chambers[0].id : parent.id);
 }
 
-/** 掘削：働きアリの掘る量（cm³）を予定の部屋・トンネルに配る。戻り値は掘った量 */
-export function digStep(n: Nest, w: World, cm3: number): { dug: number; finished: Chamber[]; blocked: boolean } {
+/**
+ * 掘削：働きアリの掘る量（cm³）を配る。実際の巣と同じく、つながっている所から順に掘り進む：
+ * まず掘り終えた部屋から通路を伸ばし、通路が届いた部屋を少しずつ広げる。
+ * tunnelRcm は通路の半径（cm、体の大きさから）。戻り値は掘った土の量。
+ */
+export function digStep(n: Nest, w: World, cm3: number, tunnelRcm = 0.15): { dug: number; finished: Chamber[]; blocked: boolean } {
   const soil = w.soil[patchIndex(w, n.x, n.y)];
   const hard = isUnderground(n.type) ? SOIL_HARD[soil] : n.type === 'rotten-wood' ? 1.5 : n.type === 'live-wood' ? 4 : 0.5;
   if (hard > 50) return { dug: 0, finished: [], blocked: true };
@@ -127,19 +213,53 @@ export function digStep(n: Nest, w: World, cm3: number): { dug: number; finished
   const finished: Chamber[] = [];
   let dug = 0;
   const bed = w.bedrockCm[patchIndex(w, n.x, n.y)];
+  const byId = new Map(n.chambers.map((c) => [c.id, c]));
+  const open = (c: Chamber | undefined) => !!c && c.dug >= 1 && !c.collapsed;
+  const tunnelTo = new Map<number, Tunnel>();
+  for (const t of n.tunnels) tunnelTo.set(t.b, t);
+  const tunnelVol = (t: Tunnel) => {
+    const a = byId.get(t.a), b = byId.get(t.b); if (!a || !b) return 0;
+    const len = Math.hypot((a.x - b.x) * 100, (a.y - b.y) * 100, a.z - b.z); // cm
+    return Math.max(0.05, len * Math.PI * tunnelRcm * tunnelRcm);
+  };
+  // 1) 通路：掘り終えた部屋から伸びる通路だけ掘り進める（同時に掘る通路は2本まで）
+  let fronts = 0;
+  for (const t of n.tunnels) {
+    if (budget <= 0 || fronts >= 2) break;
+    if (t.dug >= 1) continue;
+    const from = byId.get(t.a);
+    if (!open(from)) continue;
+    fronts++;
+    const v = tunnelVol(t);
+    const use = Math.min(v * (1 - t.dug), budget * 0.6);
+    t.dug = Math.min(1, t.dug + use / v);
+    budget -= use; dug += use;
+    if (t.dug >= 1) t.planned = false;
+  }
+  // 2) 部屋：通路が届いた部屋を広げる
   for (const c of n.chambers) {
     if (budget <= 0) break;
-    if (c.dug >= 1 || c.collapsed) continue;
+    if (c.dug >= 1) continue;
+    const t = tunnelTo.get(c.id);
+    if (t && t.dug < 1) continue; // まだ通路が届いていない
+    if (c.collapsed) { c.collapsed = false; c.dug = 0; c.planned = true; } // 崩れた部屋は掘り直す
     if (isUnderground(n.type) && -c.z > bed) { c.z = -(bed - 3); } // 岩盤より下は掘れない
     const v = chamberVolumeCm3(c);
-    const need = v * (1 - c.dug);
-    const use = Math.min(need, budget);
+    const use = Math.min(v * (1 - c.dug), budget);
     c.dug = Math.min(1, c.dug + use / Math.max(0.001, v));
     budget -= use; dug += use;
-    if (c.dug >= 1) { c.planned = false; finished.push(c); }
+    if (c.dug >= 1) { c.dug = 1; c.planned = false; finished.push(c); }
   }
-  for (const t of n.tunnels) if (t.dug < 1) { t.dug = Math.min(1, t.dug + 0.1); if (t.dug >= 1) t.planned = false; }
   return { dug: dug * hard * (1 + roots * 0.6), finished, blocked: false };
+}
+
+/** 巣から掘り出した土の量（cm³）。出入口のまわりの土の山（排土）の大きさに使う */
+export function excavatedVolume(n: Nest, tunnelRcm = 0.15): number {
+  const byId = new Map(n.chambers.map((c) => [c.id, c]));
+  let v = 0;
+  for (const c of n.chambers) if (c.kind !== 'entrance') v += chamberVolumeCm3(c) * Math.min(1, c.dug);
+  for (const t of n.tunnels) { const a = byId.get(t.a), b = byId.get(t.b); if (a && b) v += Math.hypot((a.x - b.x) * 100, (a.y - b.y) * 100, a.z - b.z) * Math.PI * tunnelRcm ** 2 * Math.min(1, t.dug); }
+  return v;
 }
 
 /** 掘り終えた部屋で一番よい場所の深さ（育児に適した温度を選ぶ） */

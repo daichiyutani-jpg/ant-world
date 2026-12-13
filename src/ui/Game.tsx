@@ -77,10 +77,10 @@ export function Game() {
 
   // 地下断面の時は巣の形を取り寄せる
   useEffect(() => {
-    if (cam !== 'underground') { viewRef.current?.setNest(null); return; }
+    // 地上から見る時も、出入口の土の山を描くためにゆっくり取り寄せる
     let alive = true;
-    const pull = async () => { const nv = await query<NestView>('nest'); if (alive && nv) viewRef.current?.setNest(nv); };
-    void pull(); const iv = setInterval(pull, 3000);
+    const pull = async () => { const nv = await query<NestView>('nest'); if (alive) viewRef.current?.setNest(nv ?? null); };
+    void pull(); const iv = setInterval(pull, cam === 'underground' ? 2000 : 8000);
     return () => { alive = false; clearInterval(iv); };
   }, [cam]);
 

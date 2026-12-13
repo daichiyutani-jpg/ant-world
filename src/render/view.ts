@@ -13,7 +13,7 @@ import { antGeometry, organismGeometry, broodGeometry, type AntGeoms } from './m
 export type CamMode = 'overview' | 'underground' | 'free' | 'follow' | 'anteye' | 'macro' | 'hunt';
 export const CAM_LABEL: Record<CamMode, string> = { overview: '斜め俯瞰', underground: '地下断面', free: '自由視点', follow: '個体追跡', anteye: 'アリ目線', macro: 'マクロ観察', hunt: '狩猟カメラ' };
 
-export interface NestView { nests: { id: number; x: number; y: number; abandoned: boolean; chambers: { id: number; kind: string; x: number; y: number; z: number; r: number; dug: number; flooded: number; collapsed: boolean }[]; tunnels: { a: number; b: number; dug: number }[] }[]; brood: { stage: string; count: number }[] }
+export interface NestView { tunnelRcm?: number; foodMg?: number; wasteMg?: number; seedy?: boolean; nests: { id: number; type?: string; spoil?: number; x: number; y: number; abandoned: boolean; chambers: { id: number; kind: string; name?: string; x: number; y: number; z: number; r: number; dug: number; flooded: number; collapsed: boolean }[]; tunnels: { a: number; b: number; dug: number }[] }[]; brood: { stage: string; count: number }[] }
 
 const QUALITY = { low: { dpr: 1, shadows: false, grass: 1200, aa: false }, standard: { dpr: 1.5, shadows: false, grass: 3000, aa: true }, high: { dpr: 2, shadows: true, grass: 6000, aa: true }, ultra: { dpr: 2.5, shadows: true, grass: 10000, aa: true } } as const;
 type Q = keyof typeof QUALITY;
@@ -36,7 +36,7 @@ export class WorldView {
   private frameAt = 0; private frameDt = 90; private phase = new Map<number, number>();
   private grass!: THREE.InstancedMesh; private grassCenter = new THREE.Vector2(1e9, 1e9); private grassMat!: THREE.MeshLambertMaterial; private time = { value: 0 };
   private rain!: THREE.Points; private weather = 'sunny';
-  private nestGroup = new THREE.Group(); private soilFace!: THREE.Mesh; private brood: THREE.InstancedMesh[] = [];
+  private nestGroup = new THREE.Group(); private spoil = new THREE.Group(); private soilFace!: THREE.Mesh; private brood: THREE.InstancedMesh[] = [];
   private env: Frame['env'] | null = null; private quality: Q = 'standard';
   private raf = 0; private disposed = false; private lastT = performance.now();
   frame: Frame | null = null;
@@ -98,8 +98,8 @@ export class WorldView {
     }
     // 地下断面の土の面
     const tex = soilTexture();
-    this.soilFace = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 2.2), new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide }));
-    this.soilFace.visible = false; this.scene.add(this.soilFace);
+    this.soilFace = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 2.2), new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }));
+    this.soilFace.visible = false; this.scene.add(this.spoil); this.scene.add(this.soilFace);
   }
 
   private buildProps() {
@@ -221,7 +221,10 @@ export class WorldView {
   }
 
   setNest(nv: NestView | null) {
+    this.nestGroup.traverse((o) => { if (o instanceof THREE.Mesh && o.geometry !== this.unitSph) o.geometry.dispose(); });
     this.nestGroup.clear();
+    this.spoil.traverse((o) => { if (o instanceof THREE.Mesh && o.geometry !== this.unitSph) o.geometry.dispose(); });
+    this.spoil.clear();
     for (const b of this.brood) { this.scene.remove(b); b.geometry.dispose(); }
     this.brood = [];
     if (!nv) return;
@@ -239,31 +242,76 @@ export class WorldView {
         this.ugFramed = true;
       }
     }
-    const cav = new THREE.MeshLambertMaterial({ color: 0x2a1c10 });
-    const water = new THREE.MeshLambertMaterial({ color: 0x3d6f8a, transparent: true, opacity: 0.6 });
-    const sph = new THREE.SphereGeometry(1, 16, 10);
+    // 断面図は照明に左右されないように塗る（夜でも見やすく）。空洞は暗く、まわりの土は明るい
+    const cav = this.mats.cav, water = this.mats.water, rim = this.mats.rim, ghost = this.mats.ghost, loose = this.mats.loose;
+    const sph = this.unitSph;
     const byId = new Map(n.chambers.map((c) => [c.id, c]));
     const pos = (c: { x: number; z: number }) => new THREE.Vector3(c.x, surf + c.z / 100, n.y + 0.002);
+    const ug = !n.type || ['soil', 'mound', 'under-stone', 'fungus', 'nomadic'].includes(n.type);
     for (const c of n.chambers) {
-      if (c.dug <= 0 || c.collapsed) continue;
-      const r = (c.r / 100) * Math.max(0.3, Math.min(1, c.dug / 100));
+      if (c.collapsed) continue;
+      const full = (c.r / 100);
+      if (c.dug < 100) {
+        // 予定（設計図）の部屋は薄い輪郭で見せる
+        const g = new THREE.Mesh(sph, ghost); g.scale.set(full * 1.4, full * 0.6, 0.0006); g.position.copy(pos(c)).add(new THREE.Vector3(0, 0, -0.0004)); this.nestGroup.add(g);
+      }
+      if (c.dug <= 0) continue;
+      // 掘った分だけ部屋が広がる（面積が掘った量に比例）
+      const r = full * Math.max(0.18, Math.sqrt(Math.min(1, c.dug / 100)));
+      if (c.dug < 100) {
+        // 掘っている途中：掘り口のまわりに崩した土（明るい縁と土粒）
+        const e = new THREE.Mesh(sph, rim); e.scale.set(r * 1.4 + 0.0015, r * 0.6 + 0.0012, 0.0008); e.position.copy(pos(c)).add(new THREE.Vector3(0, 0, -0.0002)); this.nestGroup.add(e);
+        for (let i = 0; i < 6; i++) { const a = hash(c.id * 7 + i) * 6.28; const d = new THREE.Mesh(sph, loose); const s2 = full * 0.08; d.scale.set(s2, s2, 0.0005); d.position.copy(pos(c)).add(new THREE.Vector3(Math.cos(a) * r * 1.3, -r * 0.45 + hash(c.id + i) * r * 0.2, 0.0006)); this.nestGroup.add(d); }
+      }
       const m = new THREE.Mesh(sph, cav); m.scale.set(r * 1.4, r * 0.6, 0.001); m.position.copy(pos(c)); this.nestGroup.add(m);
       if (c.flooded > 10) { const wm = new THREE.Mesh(sph, water); wm.scale.set(r * 1.4, r * 0.6 * c.flooded / 100, 0.0012); wm.position.copy(pos(c)).add(new THREE.Vector3(0, -r * 0.6 * (1 - c.flooded / 100), 0.0005)); this.nestGroup.add(wm); }
+    }
+    // 部屋の名前と中身（食料・種子・ごみ）
+    const pile = (c: typeof n.chambers[0], cnt: number, mat: THREE.Material, size: number) => {
+      const p = pos(c); const r = c.r / 100;
+      for (let i = 0; i < cnt; i++) { const a = hash(i * 2.3 + c.id) * 2 - 1, b = hash(i * 4.1 + c.id); const d = new THREE.Mesh(sph, mat); d.scale.set(size, size * 0.8, 0.0006); d.position.set(p.x + a * r * 1.05, p.y - r * 0.45 + b * r * 0.25 * (1 - Math.abs(a)), p.z + 0.0008); this.nestGroup.add(d); }
+    };
+    for (const c of n.chambers) {
+      if (c.collapsed || c.dug <= 0 || c.kind === 'entrance') continue;
+      const r = c.r / 100;
+      if (c.dug >= 100) {
+        if ((c.kind === 'food' || c.kind === 'seed') && (nv.foodMg ?? 0) > 0) pile(c, Math.min(40, Math.ceil((nv.foodMg ?? 0) / 20)), c.kind === 'seed' || nv.seedy ? this.mats.seed : this.mats.food, r * 0.09);
+        if (c.kind === 'waste' && (nv.wasteMg ?? 0) > 0) pile(c, Math.min(40, Math.ceil((nv.wasteMg ?? 0) / 10)), this.mats.waste, r * 0.08);
+      }
+      const label = this.label((c.name ?? c.kind) + (c.dug < 100 ? '（掘削中）' : ''));
+      const h = Math.max(0.004, Math.min(0.012, r * 0.45));
+      label.scale.set(h * label.userData.aspect, h, 1);
+      label.position.copy(pos(c)).add(new THREE.Vector3(0, r * 0.6 + h * 0.7, 0.003));
+      this.nestGroup.add(label);
     }
     // 朽ち木・樹上など地上の巣は、木の断面を背景に描く
     const above = n.chambers.filter((c) => c.z > 0 && c.dug > 0);
     if (above.length) {
       const top = Math.max(...above.map((c) => c.z / 100 + c.r / 100)) + 0.01;
       const xs = n.chambers.map((c) => c.x); const w = Math.max(...xs) - Math.min(...xs) + 0.06;
-      const wood = new THREE.Mesh(new THREE.PlaneGeometry(w, top), new THREE.MeshLambertMaterial({ color: 0x6a4a2a, side: THREE.DoubleSide }));
+      const wood = new THREE.Mesh(new THREE.PlaneGeometry(w, top), new THREE.MeshBasicMaterial({ color: 0xa47a4c, side: THREE.DoubleSide }));
       wood.position.set((Math.max(...xs) + Math.min(...xs)) / 2, surf + top / 2, n.y + 0.001); this.nestGroup.add(wood);
     }
-    const spT = ANT_BY_ID[this.sp]; const tunnelR = spT ? (spT.lengthMm.worker[1] / 1000) * 0.45 : 0.002;
+    // 通路：掘り終えた部屋から伸びていく（掘った長さだけ描く）
+    const tr = Math.max(0.0012, (nv.tunnelRcm ?? 0.15) / 100);
     for (const t of n.tunnels) {
       const a = byId.get(t.a), b = byId.get(t.b); if (!a || !b || t.dug <= 0) continue;
-      const pa = pos(a), pb = pos(b); const len = pa.distanceTo(pb) * Math.min(1, t.dug / 100);
-      const tr = Math.max(0.0006, tunnelR); const m = new THREE.Mesh(new THREE.CylinderGeometry(tr, tr, len, 6), cav);
-      m.position.copy(pa).lerp(pb, Math.min(1, t.dug / 100) / 2); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), pb.clone().sub(pa).normalize()); this.nestGroup.add(m);
+      const pa = pos(a), pb = pos(b); const f = Math.min(1, t.dug / 100); const len = pa.distanceTo(pb) * f; if (len < 1e-5) continue;
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(tr, tr, len, 6), cav);
+      m.position.copy(pa).lerp(pb, f / 2); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), pb.clone().sub(pa).normalize()); this.nestGroup.add(m);
+      if (f < 1) { const tip = new THREE.Mesh(sph, rim); tip.scale.set(tr * 2.2, tr * 2.2, 0.0008); tip.position.copy(pa).lerp(pb, f).add(new THREE.Vector3(0, 0, -0.0002)); this.nestGroup.add(tip); }
+    }
+    // 出入口のまわりの土の山（掘り出した土。地中の巣だけ。地上から見ても分かる）
+    const ents = n.chambers.filter((c) => c.kind === 'entrance' && c.dug >= 100 && !c.collapsed);
+    if (ug && ents.length && (n.spoil ?? 0) > 0.5) {
+      const per = (n.spoil ?? 0) / ents.length; // cm³
+      const rr = Math.min(25, Math.cbrt((3 * per) / (Math.PI * 0.35))) / 100; // 低い円すい（高さ＝半径×0.35）として
+      for (const e of ents) {
+        const gy = heightAt(this.w, e.x, e.y) / 100;
+        const mound = new THREE.Mesh(this.unitCone, this.mats.spoil);
+        mound.scale.set(rr, rr * 0.35, rr); mound.position.set(e.x, gy, e.y); this.spoil.add(mound);
+        const hole = new THREE.Mesh(sph, this.mats.hole); const hr = Math.max(0.0015, tr * 1.4); hole.scale.set(hr, hr * 0.3, hr); hole.position.set(e.x, gy + rr * 0.35 - hr * 0.2, e.y); this.spoil.add(hole);
+      }
     }
     // 卵・幼虫・蛹を育児室に置く（表示用。数が多い時は一部だけ）
     const sp = ANT_BY_ID[this.sp]; if (!sp) return;
@@ -276,11 +324,41 @@ export class WorldView {
       const m = new THREE.Matrix4(); const p = pos(room); const r = room.r / 100;
       const sc = st === 'egg' ? L * 0.15 : L * (st === 'larva' ? 0.5 : 0.7);
       for (let i = 0; i < cnt; i++) { const a = hash(i * 1.7 + room.id) * 2 - 1; const b = hash(i * 3.1 + room.id); m.compose(new THREE.Vector3(p.x + a * r * 1.1, p.y - r * 0.5 + b * r * 0.3, p.z + 0.001), new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, hash(i) * 3)), new THREE.Vector3(sc, sc, sc)); im.setMatrixAt(i, m); }
-      this.scene.add(im); this.brood.push(im);
+      im.visible = this.mode === 'underground'; this.scene.add(im); this.brood.push(im);
     }
   }
 
   private ugFramed = false;
+  private labelCache = new Map<string, { mat: THREE.SpriteMaterial; aspect: number }>();
+  /** 部屋の名前の札（文字の画像はキャッシュして使い回す） */
+  private label(text: string): THREE.Sprite {
+    let e = this.labelCache.get(text);
+    if (!e) {
+      const cv = document.createElement('canvas'); const g = cv.getContext('2d')!;
+      const fs = 40; g.font = `bold ${fs}px sans-serif`; const w = Math.ceil(g.measureText(text).width) + 24;
+      cv.width = w; cv.height = fs + 20; g.font = `bold ${fs}px sans-serif`;
+      g.fillStyle = 'rgba(20,12,6,0.72)'; g.beginPath(); g.roundRect(0, 0, w, cv.height, 14); g.fill();
+      g.fillStyle = '#fff3d6'; g.textBaseline = 'middle'; g.fillText(text, 12, cv.height / 2 + 1);
+      const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+      e = { mat: new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true }), aspect: w / cv.height };
+      this.labelCache.set(text, e);
+    }
+    const s = new THREE.Sprite(e.mat); s.renderOrder = 10; s.userData.aspect = e.aspect; return s;
+  }
+  private unitSph = new THREE.SphereGeometry(1, 16, 10);
+  private unitCone = (() => { const g = new THREE.ConeGeometry(1, 1, 20, 1, true); g.translate(0, 0.5, 0); return g; })();
+  private mats = {
+    cav: new THREE.MeshBasicMaterial({ color: 0x2b1a0c }),
+    water: new THREE.MeshBasicMaterial({ color: 0x3d7fa0, transparent: true, opacity: 0.65 }),
+    rim: new THREE.MeshBasicMaterial({ color: 0xead2a2 }),
+    loose: new THREE.MeshBasicMaterial({ color: 0x9a7448 }),
+    ghost: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.22, depthWrite: false }),
+    spoil: new THREE.MeshLambertMaterial({ color: 0xc9a571 }),
+    hole: new THREE.MeshBasicMaterial({ color: 0x1a0f06 }),
+    seed: new THREE.MeshBasicMaterial({ color: 0xd8b064 }),
+    food: new THREE.MeshBasicMaterial({ color: 0xb8643c }),
+    waste: new THREE.MeshBasicMaterial({ color: 0x6e6658 }),
+  };
   setMode(m: CamMode, focus?: { x: number; y: number }) {
     this.mode = m; this.ugFramed = false;
     const n = focus ?? (this.frame ? { x: this.frame.region.x0 + this.frame.region.size / 2, y: this.frame.region.y0 + this.frame.region.size / 2 } : null);
@@ -508,8 +586,8 @@ function groundDetail(): THREE.Texture {
 }
 function soilTexture(): THREE.Texture {
   const cv = document.createElement('canvas'); cv.width = 128; cv.height = 256; const g = cv.getContext('2d')!;
-  const grd = g.createLinearGradient(0, 0, 0, 256); grd.addColorStop(0, '#4a3420'); grd.addColorStop(0.15, '#5a4128'); grd.addColorStop(0.5, '#6b5034'); grd.addColorStop(1, '#7a6044'); g.fillStyle = grd; g.fillRect(0, 0, 128, 256);
-  for (let i = 0; i < 900; i++) { g.fillStyle = `rgba(${30 + hash(i) * 60},${20 + hash(i * 2) * 40},${10 + hash(i * 3) * 20},0.5)`; g.fillRect(hash(i * 5) * 128, hash(i * 7) * 256, 1 + hash(i * 11) * 2, 1 + hash(i * 13) * 2); }
-  for (let i = 0; i < 12; i++) { g.strokeStyle = '#3a2a18'; g.lineWidth = 1; g.beginPath(); let x = hash(i * 17) * 128, y = hash(i * 19) * 60; g.moveTo(x, y); for (let k = 0; k < 6; k++) { x += (hash(i * 23 + k) - 0.5) * 20; y += hash(i * 29 + k) * 18; g.lineTo(x, y); } g.stroke(); }
+  const grd = g.createLinearGradient(0, 0, 0, 256); grd.addColorStop(0, '#8d6c45'); grd.addColorStop(0.06, '#a8845a'); grd.addColorStop(0.2, '#c2a074'); grd.addColorStop(0.6, '#cfb085'); grd.addColorStop(1, '#d8bd94'); g.fillStyle = grd; g.fillRect(0, 0, 128, 256);
+  for (let i = 0; i < 900; i++) { g.fillStyle = hash(i * 17) > 0.5 ? `rgba(${110 + hash(i) * 60},${80 + hash(i * 2) * 40},${50 + hash(i * 3) * 20},0.35)` : `rgba(240,225,195,${0.2 + hash(i * 19) * 0.25})`; g.fillRect(hash(i * 5) * 128, hash(i * 7) * 256, 1 + hash(i * 11) * 2, 1 + hash(i * 13) * 2); }
+  for (let i = 0; i < 12; i++) { g.strokeStyle = 'rgba(110,80,50,0.55)'; g.lineWidth = 1; g.beginPath(); let x = hash(i * 17) * 128, y = hash(i * 19) * 60; g.moveTo(x, y); for (let k = 0; k < 6; k++) { x += (hash(i * 23 + k) - 0.5) * 20; y += hash(i * 29 + k) * 18; g.lineTo(x, y); } g.stroke(); }
   const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t;
 }

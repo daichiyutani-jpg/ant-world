@@ -462,7 +462,7 @@ function NoticesS({ ctx }: { ctx: GameCtx }) {
     {!d ? <Loading /> : d.length === 0 ? <small>通知はありません。</small> : <div className="list">{d.slice(0, 120).map((n) => <div key={n.id} className="item" style={{ opacity: n.read ? 0.6 : 1 }} onClick={async () => { await act('readNotices', { id: n.id }); if (n.ant) ctx.open('ant', n.ant); else re(); }}><div className="grow"><small>{n.when}</small><br />{n.text}</div></div>)}</div>}</div>);
 }
 
-type PolicyQ = { policy: { autoAll: boolean; autoDig: boolean; autoForage: boolean; autoFeed: boolean; autoHunt: boolean; autoBreed: boolean; huntTargets: string; maxRisk: number; orderPriority: number }; settings: { autoPause: Record<string, boolean>; huntSlowdown: boolean; realtimeLink: boolean; awayMaxDays: number; awayProgress: string; quality: string; sound: boolean; tutorial: boolean }; mode: string };
+type PolicyQ = { policy: { autoAll: boolean; autoDig: boolean; autoForage: boolean; autoFeed: boolean; autoHunt: boolean; autoBreed: boolean; huntTargets: string; maxRisk: number; orderPriority: number }; settings: { autoPause: Record<string, boolean>; huntSlowdown: boolean; realtimeLink: boolean; awayMaxDays: number; awayProgress: string; quality: string; sound: boolean; tutorial: boolean; growth?: number }; mode: string };
 function AutoS() {
   const [d, re] = usePoll<PolicyQ>('policy', {}, 0);
   if (!d) return <Loading />;
@@ -496,6 +496,7 @@ function SettingsS() {
       <label className="row"><input type="checkbox" checked={d.settings.realtimeLink} onChange={(e) => S({ realtimeLink: e.target.checked })} />現実の時間と連動して進める（次に開いた時にまとめて計算）</label>
       <select value={d.settings.awayProgress} onChange={(e) => S({ awayProgress: e.target.value })}><option value="limited">上限まで進める</option><option value="full">最大1年まで進める</option><option value="none">進めない</option></select>
       <div className="row"><small>上限</small><input type="number" min={1} max={365} value={d.settings.awayMaxDays} onChange={(e) => S({ awayMaxDays: Math.max(1, Math.min(365, Number(e.target.value))) })} style={{ width: 90 }} /><small>日（ゲーム内）</small></div></div>
+    <div className="card col"><b>子（卵・幼虫・蛹）の育つ速さ</b><select value={String(d.settings.growth ?? 4)} onChange={(e) => S({ growth: Number(e.target.value) })}><option value="1">1倍（資料どおりの日数。最初の働きアリまで2〜4か月）</option><option value="2">2倍</option><option value="4">4倍（おすすめ）</option><option value="8">8倍（すぐ増える）</option></select><small>ゲーム内の日数だけが短くなります。1倍以外はゲーム向けの設定です。</small></div>
     <div className="card col"><b>画質</b><select value={d.settings.quality} onChange={(e) => S({ quality: e.target.value })}><option value="auto">自動</option><option value="low">低（軽い）</option><option value="standard">標準</option><option value="high">高</option><option value="ultra">最高</option></select><small>画質を変えても計算の結果は変わりません。次にゲームを開いた時に反映されます。</small>
       <label className="row"><input type="checkbox" checked={d.settings.sound} onChange={(e) => S({ sound: e.target.checked })} />自然環境音（風・雨・虫・鳥。端末の中で合成）</label>
       <label className="row"><input type="checkbox" checked={d.settings.tutorial} onChange={(e) => { void S({ tutorial: e.target.checked }); void act('tutorial', { step: e.target.checked ? 0 : -1 }); }} />はじめての案内を表示する</label></div>
