@@ -22,7 +22,8 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME).map((k) => caches.delete(k))))
+      // 1つ前の版は残す：開いたままの古い画面が、あとから計算処理（worker）などを読み込めるように
+      .then((keys) => { const old = keys.filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME); return Promise.all(old.slice(0, -1).map((k) => caches.delete(k))); })
       .then(() => self.clients.claim()),
   );
 });
@@ -36,18 +37,16 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // 今の版のキャッシュを先に探す（caches.match は古い版のキャッシュから見つけることがあるため）。
+  // 1つ前の版のファイル（開いたままの古い画面が読み込む計算処理など）は、今の版に無い時だけ古いキャッシュから返す。
+  // vite preview 等が Vary: Origin を返すと一致しないので ignoreVary
+  const lookup = async (r) => {
+    const cur = await caches.open(CACHE_NAME);
+    return (await cur.match(r, { ignoreVary: true })) || (await cur.match(r, { ignoreVary: true, ignoreSearch: true })) || (await caches.match(r, { ignoreVary: true }));
+  };
   if (req.mode === 'navigate') {
-    event.respondWith((async () => {
-      const cached = await caches.match(INDEX_URL, { ignoreVary: true });
-      if (cached) return cached;
-      return fetch(req);
-    })());
+    event.respondWith((async () => (await lookup(INDEX_URL)) || fetch(req))());
     return;
   }
-  // vite preview 等が Vary: Origin を返すと一致しないので ignoreVary
-  event.respondWith((async () => {
-    const cached = (await caches.match(req, { ignoreVary: true })) || (await caches.match(req, { ignoreVary: true, ignoreSearch: true }));
-    if (cached) return cached;
-    return fetch(req);
-  })());
+  event.respondWith((async () => (await lookup(req)) || fetch(req))());
 });

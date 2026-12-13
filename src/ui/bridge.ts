@@ -38,7 +38,7 @@ function onMessage(ev: MessageEvent<FromWorker>) {
   switch (m.t) {
     case 'frame': lastFrame = m; for (const f of frameListeners) f(m); break;
     case 'hud': st.set({ hud: m.hud }); break;
-    case 'ready': st.set({ ready: m, screen: 'game', report: null }); break;
+    case 'ready': sessionStorage.removeItem('aw-reload'); st.set({ ready: m, screen: 'game', report: null }); break;
     case 'progress': st.set({ progress: m.done >= m.total ? null : m }); break;
     case 'report': st.set({ progress: null, report: { kind: m.kind, report: m.report, stopped: m.stopped } }); break;
     case 'event': st.toast(m.text, m.kind); break;
@@ -53,7 +53,15 @@ export function getWorker(): Worker {
   if (!worker) {
     worker = new Worker(new URL('../worker/sim.worker.ts', import.meta.url), { type: 'module' });
     worker.onmessage = onMessage;
-    worker.onerror = (e) => useStore.getState().toast(`計算処理でエラーが起きました：${e.message}`, 'error');
+    worker.onerror = (e) => {
+      // 読み込みに失敗した（古い画面のまま新しい版に更新された等）：1回だけ読み込み直す
+      if (!e.message) {
+        e.preventDefault();
+        if (!sessionStorage.getItem('aw-reload')) { sessionStorage.setItem('aw-reload', '1'); useStore.getState().toast('新しい版に更新するため、読み込み直します', 'info'); setTimeout(() => location.reload(), 800); return; }
+        useStore.getState().toast('計算処理を読み込めませんでした。ページを閉じて開き直してください', 'error'); return;
+      }
+      useStore.getState().toast(`計算処理でエラーが起きました：${e.message}`, 'error');
+    };
   }
   return worker;
 }

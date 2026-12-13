@@ -23,6 +23,7 @@ function serviceWorker(): Plugin {
         .filter((f) => f !== 'sw.js' && f !== '.nojekyll' && !f.endsWith('.map')).sort();
       const h = createHash('sha256');
       for (const f of files) h.update(f).update(readFileSync(join(outDir, f)));
+      h.update(readFileSync('sw/sw-template.js')); // Service Worker の中身だけを変えた時も版を変える
       const version = `${pkg.version}-${h.digest('hex').slice(0, 10)}`;
       const sw = readFileSync('sw/sw-template.js', 'utf8')
         .replace("'__VERSION__'", `'${version}'`)

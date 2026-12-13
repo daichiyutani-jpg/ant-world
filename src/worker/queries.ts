@@ -7,7 +7,7 @@ import type { AntRecord, Colony, PlayerOrder, Role, Tactic, Squad, ChamberKind, 
 import { CASTE_LABEL, ROLE_LABEL, EXP_LABEL, TACTIC_LABEL } from '../sim/state';
 import { ANT_BY_ID } from '../sim/data/ants';
 import { ORG_BY_ID, ORGANISMS } from '../sim/data/organisms';
-import { counts, speciesOf, mainNest, nestTemp, activityLevel, chamberName } from '../sim/colony/colony';
+import { counts, speciesOf, mainNest, nestTemp, activityLevel, chamberName, firstWorkerEta } from '../sim/colony/colony';
 import { abilities, overall, temperament, ageDays, expCap, legsLost, antennaeLost, ABILITY_KEYS, ABILITY_LABEL, addLog } from '../sim/colony/ant';
 import { genomeSummary, relatedness, homozygosity, TRAITS, isDiploidMale } from '../sim/colony/genetics';
 import { storeTotal, storeFill, FOOD_LABEL } from '../sim/colony/food';
@@ -49,7 +49,7 @@ export function hud(sim: Sim) {
   return {
     t: s.minute, cal: formatCal(cal), year: cal.year, month: cal.month, day: cal.day, hour: cal.hour, season: sim.w.climate === 'tropical' ? (cal.month >= 5 && cal.month <= 10 ? '雨季' : '乾季') : SEASON_LABEL[cal.season],
     speed: s.speed, weather: WEATHER_LABEL[s.climateState.weather], tempC: r1(env.tempC), humidity: Math.round(env.humidity), isDay: env.isDay, light: env.light,
-    colony: c ? { id: c.id, label: c.label, sp: c.sp, spJa: speciesOf(c).ja, alive: c.alive, ...k!, food: r1(storeTotal(c.food)), nestT: r1(nestTemp(c, sim.ctx)), act: r1(activityLevel(speciesOf(c), sim.ctx)) } : null,
+    colony: c ? { id: c.id, label: c.label, sp: c.sp, spJa: speciesOf(c).ja, alive: c.alive, ...k!, food: r1(storeTotal(c.food)), nestT: r1(nestTemp(c, sim.ctx)), act: r1(activityLevel(speciesOf(c), sim.ctx)), firstWorkerDays: c.alive ? firstWorkerEta(c, sim.ctx) : null } : null,
     unread: s.notices.filter((n) => !n.read).length, pending: s.pendingStart ? { kind: s.pendingStart.kind, phase: s.pendingStart.phase } : null,
     mode: s.mode, slotName: s.slotName, tutorialStep: s.tutorialStep, settings: s.settings, disasters: s.climateState.events.map((e) => DISASTER_LABEL[e.kind]),
     players: s.colonies.filter((x) => x.player).length,

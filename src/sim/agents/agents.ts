@@ -73,7 +73,7 @@ export class AgentLayer {
     const c = this.sim.player();
     const sp = speedOf(s.speed);
     this.logicActive = !!c && !this.suspended && sp <= speedOf('x10') && !s.pendingStart;
-    if (!c) return;
+    if (!c) { this.clear(); return; } // 全滅後：前のコロニーの個体を残さない
     if (c.id !== this.colonyId) { this.colonyId = c.id; this.ants.clear(); this.orgs = []; this.fights = []; this.grid = null; }
     this.ensureGrid();
     if (this.suspended && sp <= speedOf('x10')) this.suspended = false;
@@ -487,13 +487,18 @@ export class AgentLayer {
     return false;
   }
 
+  /** 個体層を空にする（全滅・再出発の時） */
+  clear() { this.colonyId = -1; this.ants.clear(); this.orgs = []; this.fights = []; this.grid = null; }
+
   /** 描画・画面に送るデータ */
   snapshot() {
     const c = this.sim.player();
+    if (!c && this.ants.size) this.clear();
+    const nest = c ? mainNest(c) : undefined;
     const recs = new Map((c?.ants ?? []).map((a) => [a.id, a]));
     const ants = [...this.ants.values()].map((g) => {
       const a = recs.get(g.id);
-      return { id: g.id, x: g.x, y: g.y, z: g.inside ? (mainNest(c!)?.chambers.find((ch) => ch.id === g.chamber)?.z ?? 0) / 100 : heightAt(this.sim.w, g.x, g.y) / 100, dir: g.dir, st: g.state, inside: g.inside, carry: g.carry > 0, caste: a?.caste ?? 'worker', size: a?.sizeMm ?? 3, legs: a?.injuries.legs ?? 0, ant: a?.injuries.antennae ?? 0, fav: !!a?.fav, reason: g.reason };
+      return { id: g.id, x: g.x, y: g.y, z: g.inside ? (nest?.chambers.find((ch) => ch.id === g.chamber)?.z ?? 0) / 100 : heightAt(this.sim.w, g.x, g.y) / 100, dir: g.dir, st: g.state, inside: g.inside, carry: g.carry > 0, caste: a?.caste ?? 'worker', size: a?.sizeMm ?? 3, legs: a?.injuries.legs ?? 0, ant: a?.injuries.antennae ?? 0, fav: !!a?.fav, reason: g.reason };
     });
     const orgs = this.orgs.filter((o) => o.state !== 'dead' && o.state !== 'hidden').map((o) => ({ id: o.id, sp: o.sp, stage: o.stage, x: o.x, y: o.y, z: heightAt(this.sim.w, o.x, o.y) / 100, dir: o.dir, st: o.state, hp: o.hp }));
     return { ants, orgs, fights: this.fights.map((f) => ({ id: f.id, prey: f.prey.sp, x: f.prey.x, y: f.prey.y, n: f.ants.size, hp: f.ps.hp, dead: f.ps.dead })), region: this.region(), active: this.logicActive };

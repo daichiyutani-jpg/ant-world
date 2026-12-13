@@ -68,11 +68,42 @@ export function nestTemp(c: Colony, ctx: Ctx): number {
   return best;
 }
 
-/** 発育の速さの温度補正（25℃=1。最低発育温度以下で0） */
+/**
+ * 巣の中（子・休んでいる個体）の温度の目安。種のデータの tempC は「外で活動できる温度」なので、
+ * 砂漠のアリ（活動の下限40℃など）でも巣の中はもっと低い温度で暮らせる（ゲーム上の設定）。
+ */
+export function nestMinT(sp: AntSpecies): number { return Math.min(sp.tempC.min, 18); }
+export function nestMaxT(sp: AntSpecies): number { return Math.min(sp.tempC.max, 40); }
+
+/** 発育の速さの温度補正（その種の最適温度で1。発育の下限温度以下で0） */
 function devTempF(sp: AntSpecies, t: number): number {
-  const tmin = Math.max(8, sp.tempC.min + 4);
-  if (t <= tmin) return 0;
-  return Math.min(1.5, (t - tmin) / (25 - tmin));
+  const lo = Math.min(20, Math.max(10, nestMinT(sp) - 4));
+  const hi = Math.min(32, Math.max(24, sp.tempC.opt));
+  if (t <= lo) return 0;
+  if (t > nestMaxT(sp)) return Math.max(0, 1.3 - (t - nestMaxT(sp)) * 0.2);
+  return Math.min(1.3, (t - lo) / (hi - lo));
+}
+
+/**
+ * 創設期（働きアリがまだいない）に、最初の働きアリが羽化するまでの目安の日数。
+ * いちばん育っている卵・幼虫・蛹から、今の巣の温度で計算する。育てている子がいなければ null、寒さで発育が止まっていれば -1。
+ */
+export function firstWorkerEta(c: Colony, ctx: Ctx): number | null {
+  const k = counts(c);
+  if (k.worker + k.major > 0 || !c.brood.length) return null;
+  const sp = speciesOf(c);
+  const raw = devTempF(sp, nestTemp(c, ctx));
+  if (raw < 0.05) return -1; // 寒さで発育が止まっている（冬越し）
+  const tf = Math.max(0.3, raw);
+  const order = { egg: 0, larva: 1, pupa: 2 } as const;
+  let best = Infinity;
+  for (const b of c.brood) {
+    if (b.count <= 0 || b.sex === 'M' || b.gyneTarget) continue;
+    const st = order[b.stage];
+    const left = (st === 0 ? (1 - b.progress) * sp.devDays.egg + sp.devDays.larva + sp.devDays.pupa : st === 1 ? (1 - b.progress) * sp.devDays.larva + sp.devDays.pupa : (1 - b.progress) * sp.devDays.pupa) / tf;
+    best = Math.min(best, left);
+  }
+  return Number.isFinite(best) ? Math.max(1, Math.round(best)) : null;
 }
 
 function genomeOf(c: Colony, id: number): Genome | null {
@@ -151,7 +182,7 @@ export function stepColonyHour(c: Colony, ctx: Ctx) {
   const tNest = nestTemp(c, ctx);
   if (nest) { nest.tempC = tNest; nest.humidity = Math.min(100, ctx.env.humidity * 0.5 + 50 + ctx.s.climateState.wetness * 20); }
   const act = activityLevel(sp, ctx);
-  const dormant = tNest < sp.tempC.min + 1 || (ctx.w.climate === 'temperate' && ctx.env.month <= 2 && tNest < 10);
+  const dormant = tNest < nestMinT(sp) + 1 || (ctx.w.climate === 'temperate' && ctx.env.month <= 2 && tNest < 10);
   const workers = k.worker + k.major + (c.slaves ?? 0) + (c.hostWorkers ?? 0);
 
   // ── 採餌（個体層が担当していない分） ──
@@ -163,10 +194,10 @@ export function stepColonyHour(c: Colony, ctx: Ctx) {
   if (ctx.agentManaged(c.id)) foragers = Math.max(0, foragers - 300);
   if (foragers > 0 && c.territory.length) forageHour(c, sp, foragers, ctx);
   // 創設中の女王（半閉鎖的創設）は自分で採餌する
-  if (k.worker === 0 && (sp.founding === 'semi-claustral' || sp.founding === 'gamergate') && act > 0.3 && !dormant) {
+  if (k.worker + k.major < 3 && (sp.founding === 'semi-claustral' || sp.founding === 'gamergate') && act > 0.3 && !dormant) {
     const q = c.ants.find((a) => a.caste === 'queen' || a.caste === 'gamergate');
     // 1日に1回ほど外へ出て小さな獲物を探す（危険を伴う）
-    if (q && rng.chance(k.larvae > 0 ? 0.1 : 0.04)) { if (rng.chance(0.6)) addFood(c.food, 'prey', avgMass(c) * rng.range(0.5, 2), '創設女王の狩り', ctx.now); if (rng.chance(0.003 * ctx.mortalityScale)) killAnt(c, q, '採餌中の捕食', ctx, '巣の外'); }
+    if (q && rng.chance(k.larvae > 0 ? 0.1 : 0.04)) { if (rng.chance(0.6)) addFood(c.food, 'prey', avgMass(c) * rng.range(0.5, 2), '創設女王の狩り', ctx.now); if (rng.chance(0.0008 * ctx.mortalityScale)) killAnt(c, q, '採餌中の捕食', ctx, '巣の外'); /* 創設期の女王の死亡は多いが、遊べる程度に抑える（ゲーム上の設定） */ }
   }
 
   // ── アブラムシの甘露・菌園 ──
@@ -294,7 +325,7 @@ function feedHour(c: Colony, sp: AntSpecies, k: Counts, tNest: number, dormant: 
     let use = 0;
     if (shortQ > 0) { protQ += shortQ; use += shortQ * 0.1; }
     if (shortC > 0) { carbGot += shortC; use += shortC * 0.1; }
-    if (claustral && k.worker + k.major === 0) { const lv = needProtLarva - protL; if (lv > 0) { protL += lv; use += lv * 0.15; /* 最初の働きアリは小型（ナニティック） */ } }
+    if (claustral && k.worker + k.major < 3) { const lv = needProtLarva - protL; if (lv > 0) { protL += lv; use += lv * 0.15; /* 最初の働きアリは小型（ナニティック） */ } }
     q.massMg -= Math.min(reserve, use);
   }
   if (claustral && k.worker + k.major === 0 && k.queen > 0 && qs.every((q) => q.massMg <= (sp.massMg.queen || 1) * 0.35)) {
@@ -390,7 +421,9 @@ function developBrood(c: Colony, sp: AntSpecies, k: Counts, tNest: number, dorma
   const sat = (c as Colony & { _sat?: { larva: number } })._sat?.larva ?? 1;
   const nest = mainNest(c);
   const flood = nest?.flood ?? 0;
-  const tooHot = tNest > sp.tempC.max - 2, tooCold = tNest < sp.tempC.min - 3;
+  // 暑すぎ・寒すぎ：限界を超えた度合いに応じて死にやすくなる（働きアリ・女王は子を涼しい・暖かい場所へ運ぶので、少し超えた程度なら影響は小さい）
+  const heat = Math.max(0, tNest - (nestMaxT(sp) - 1)), cold = Math.max(0, (nestMinT(sp) - 3) - tNest);
+  const tempRisk = 0.0012 * Math.min(4, heat + cold);
   for (const b of c.brood) {
     if (b.count <= 0) continue;
     const days = b.stage === 'egg' ? sp.devDays.egg : b.stage === 'larva' ? sp.devDays.larva : sp.devDays.pupa;
@@ -400,7 +433,7 @@ function developBrood(c: Colony, sp: AntSpecies, k: Counts, tNest: number, dorma
     let p = (b.stage === 'egg' ? 0.002 : 0.003) / 24 * ctx.mortalityScale;
     if (care < 0.5) p += (0.5 - care) * 0.01;
     if (b.stage === 'larva' && sat < 0.3) p += (0.3 - sat) * 0.02;
-    if (tooHot || tooCold) p += 0.004;
+    p += tempRisk;
     if (flood > 0.6) p += (flood - 0.6) * 0.004; // 深い部屋の幼虫・蛹は運び上げられるが、間に合わない分
     const died = rng.binomial(b.count, Math.min(0.5, p));
     if (died > 0) { b.count -= died; b.diedTotal += died; c.stats.eggDeaths += died; c.day.eggDeaths += died; }
@@ -580,7 +613,7 @@ export function dailyColony(c: Colony, ctx: Ctx) {
   const k = counts(c);
   const needs = roleNeeds(c, k, ctx);
   const tNest = nestTemp(c, ctx);
-  const winter = tNest < sp.tempC.min + 1;
+  const winter = tNest < nestMinT(sp) + 1;
   const snapshot = Math.floor(ctx.now / MIN_PER_DAY) % 30 === 0;
   for (const a of [...c.ants]) {
     const age = ageDays(a, ctx.now);
@@ -615,6 +648,15 @@ export function dailyColony(c: Colony, ctx: Ctx) {
       a.history.push({ t: ctx.now, v: [ab.attack, ab.defense, ab.speed, ab.stamina, ab.carry, ab.dig, ab.sense, ab.nursing] });
       if (a.history.length > 60) a.history.shift();
     }
+  }
+  // 小さなコロニー：最初の小さな働きアリ（ナニティック）はすぐに外へ餌を取りに出る（育児だけでは食料が入らない）
+  const ws = c.ants.filter((a) => (a.caste === 'worker' || a.caste === 'major') && !a.roleLocked && a.policy === 'auto');
+  const wn = k.worker + k.major;
+  if (wn > 0 && wn <= 30) {
+    const out = c.ants.filter((a) => a.role === 'forager' || a.role === 'hunter').length;
+    const want = Math.max(1, Math.round(wn * 0.4));
+    const cand = ws.filter((a) => a.role !== 'forager' && a.role !== 'hunter').sort((x, y) => ageDays(y, ctx.now) - ageDays(x, ctx.now));
+    for (let i = 0; i < want - out && i < cand.length; i++) cand[i].role = sp.dietMix.prey > 0.5 && sp.huntActs.length > 2 ? 'hunter' : 'forager';
   }
   // 精子の枯渇した女王（産雄のみ）を記録
   for (const q of reproductives(c)) if (q.sperm !== undefined && q.sperm <= 0 && q.mates?.length && c.player && rng.chance(0.05)) ctx.log({ kind: 'queen', text: `${q.name ?? '女王#' + q.id} の貯精嚢の精子が尽きかけています`, colony: c.id });

@@ -63,6 +63,18 @@ export function Game() {
 
   useEffect(() => { if (hud?.colony?.sp) viewRef.current?.setSpecies(hud.colony.sp); }, [hud?.colony?.sp]);
 
+  /** 全滅後の再出発：新しい巣へカメラを移し、通常速度で進める */
+  const restart = async (sameSpecies: boolean) => {
+    const r = await act('restart', { sameSpecies });
+    if (!r?.ok) { useStore.getState().toast(r?.msg ?? '再出発できませんでした', 'error'); return; }
+    setExtinctSeen(false); setSel(0); setScreen(null); setMenu(null);
+    const nv = await query<NestView | null>('nest');
+    const n = nv?.nests.find((x) => !x.abandoned);
+    if (n) { setCam('overview'); viewRef.current?.setMode('overview', { x: n.x, y: n.y }); }
+    send({ t: 'speed', speed: 'x1' });
+    useStore.getState().toast('新しい女王アリの巣へ移動しました');
+  };
+
   // 地下断面の時は巣の形を取り寄せる
   useEffect(() => {
     if (cam !== 'underground') { viewRef.current?.setNest(null); return; }
@@ -104,7 +116,7 @@ export function Game() {
       <div className="hud">
         <div className="clock grow">
           <b>{hud?.cal ?? '…'}</b>　{hud?.season}・{hud?.weather} {hud?.tempC}℃ 湿度{hud?.humidity}%{hud?.disasters.length ? ` ⚠${hud.disasters.join('・')}` : ''}<br />
-          {c ? <span>{c.spJa}：成虫 {c.adults}（働き{c.worker + c.major}）卵{c.eggs} 幼虫{c.larvae} 蛹{c.pupae}・食料 {fmtMg(c.food)}{!c.alive ? '・全滅' : ''}</span> : <span>{hud?.pending ? '開始の準備中' : ''}</span>}
+          {c ? <span>{c.spJa}：成虫 {c.adults}（働き{c.worker + c.major}）卵{c.eggs} 幼虫{c.larvae} 蛹{c.pupae}・食料 {fmtMg(c.food)}{!c.alive ? '・全滅' : ''}{c.firstWorkerDays ? <><br /><span className="eta">{c.firstWorkerDays < 0 ? '寒さで子の発育が止まっています（暖かくなると再開）' : `最初の働きアリまで あと約${c.firstWorkerDays}日（⏭で早送り可）`}</span></> : null}</span> : <span>{hud?.pending ? '開始の準備中' : ''}</span>}
         </div>
         <div className="speeds">
           {SPEED_BTNS.map(([k, l]) => <button key={k} className={hud?.speed === k ? 'on' : ''} onClick={() => setSpeed(k)} aria-label={`速度 ${l}`}>{l}</button>)}
@@ -182,8 +194,8 @@ export function Game() {
         <div className="modal-bg"><div className="modal">
           <h2>コロニーが全滅しました</h2>
           <small>これまでの記録（年表・死亡記録・統計）は残っています。同じ世界で、新しい女王アリ1匹から再出発できます。</small>
-          <button className="primary" onClick={() => void act('restart', { sameSpecies: true })}>同じ種類の新しい女王で再出発</button>
-          <button onClick={() => void act('restart', { sameSpecies: false })}>この環境に合う別の種類で再出発</button>
+          <button className="primary" onClick={() => void restart(true)}>同じ種類の新しい女王で再出発</button>
+          <button onClick={() => void restart(false)}>この環境に合う別の種類で再出発</button>
           <button onClick={() => setExtinctSeen(true)}>記録を見る（あとで再出発）</button>
           <button className="ghost" onClick={() => send({ t: 'close' })}>保存してタイトルへ</button>
         </div></div>

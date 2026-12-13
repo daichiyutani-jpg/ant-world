@@ -180,8 +180,8 @@ export function dailyWild(ctx: Ctx) {
     const ra = foragingRadius(sa, counts(a).worker), rb = foragingRadius(sb, counts(b).worker);
     if (dist > ra + rb) continue;
     if (rel === 'compete' && rng.chance(0.1 * (sa.aggression + sb.aggression) / 2)) skirmish(a, b, ctx, false);
-    if (rel === 'predator' && rng.chance(0.2)) raidBrood(a, b, ctx);
-    if (rel === 'prey' && rng.chance(0.2)) raidBrood(b, a, ctx);
+    if (rel === 'predator' && rng.chance(0.2 * findable(b))) raidBrood(a, b, ctx);
+    if (rel === 'prey' && rng.chance(0.2 * findable(a))) raidBrood(b, a, ctx);
     // 奴隷狩り：サムライアリは夏の午後にクロヤマアリを襲う
     if (sa.id === 'polyergus_samurai' && sb.id === 'formica_japonica' && ctx.env.month >= 6 && ctx.env.month <= 8 && rng.chance(0.3)) slaveRaid(a, b, ctx);
     if (sb.id === 'polyergus_samurai' && sa.id === 'formica_japonica' && ctx.env.month >= 6 && ctx.env.month <= 8 && rng.chance(0.3)) slaveRaid(b, a, ctx);
@@ -245,13 +245,23 @@ export function takeLosses(c: Colony, n: number, cause: string, ctx: Ctx) {
   for (let i = 0; i < n && pool.length; i++) { const a = pool.splice(ctx.rng.int(0, pool.length - 1), 1)[0]; killAnt(c, a, cause, ctx, '縄張りの境界'); }
 }
 
+/**
+ * 他のコロニーに見つかりやすさ（0〜1）。働きアリのいない創設中の巣（閉じた部屋や木の穴に女王だけ）は見つからない。
+ * 外を歩く働きアリが少ない小さな巣ほど見つかりにくい（ゲーム上の設定）。
+ */
+export function findable(c: Colony): number {
+  const k = counts(c); const w = k.worker + k.major;
+  if (w === 0) return 0;
+  return Math.min(1, 0.1 + w / 40);
+}
+
 /** 幼虫・蛹の略奪 */
 export function raidBrood(raider: Colony, victim: Colony, ctx: Ctx) {
   const k = counts(victim); if (k.larvae + k.pupae === 0) return;
   const take = Math.round((k.larvae + k.pupae) * ctx.rng.range(0.05, 0.3));
   let left = take;
   const vs = speciesOf(victim);
-  for (const b of victim.brood) if (b.stage !== 'egg' && left > 0) { const t = Math.min(b.count, left); b.count -= t; left -= t; }
+  for (const b of victim.brood) if (b.stage !== 'egg' && left > 0) { const t = Math.min(b.count, left); b.count -= t; b.diedTotal += t; left -= t; victim.stats.eggDeaths += t; victim.day.eggDeaths += t; }
   victim.brood = victim.brood.filter((b) => b.count > 0);
   addFood(raider.food, 'prey', take * (vs.massMg.worker[0] + vs.massMg.worker[1]) / 2 * 0.5, `${vs.ja}の幼虫・蛹`, ctx.now);
   takeLosses(victim, Math.round(take * 0.1), `${speciesOf(raider).ja}の襲撃`, ctx);
@@ -284,7 +294,10 @@ export function maybeInvade(ctx: Ctx) {
       const sp = speciesOf(c);
       if (d > foragingRadius(sp, counts(c).worker) * 1.2) continue;
       if (activityLevel(sp, ctx) < 0.3) continue;
-      const pInv = 0.002 * sp.aggression * (counts(c).worker / Math.max(10, counts(p).worker)) * (ctx.s.mode === 'survival' ? 3 : ctx.s.mode === 'observe' ? 0.5 : 1);
+      const pw = counts(p).worker + counts(p).major;
+      const found = findable(p);
+      if (found <= 0) continue;
+      const pInv = 0.002 * sp.aggression * Math.min(3, counts(c).worker / Math.max(10, pw)) * found * (ctx.s.mode === 'survival' ? 3 : ctx.s.mode === 'observe' ? 0.5 : 1);
       if (!rng.chance(Math.min(0.05, pInv))) continue;
       if (rel === 'predator' || sp.id === 'eciton_burchellii') raidBrood(c, p, ctx);
       else if (rel === 'parasite' && sp.id === 'polyergus_samurai') slaveRaid(c, p, ctx);

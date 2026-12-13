@@ -116,7 +116,16 @@ function tick() {
   if (dirtyImportant || now - lastSave > AUTOSAVE_MS) { const why = dirtyImportant ? '重要な出来事' : '定期'; dirtyImportant = false; lastSave = now; void save(why); }
 }
 
-setInterval(tick, 33);
+// 計算中の思わぬエラーで止まらないようにする（同じエラーは画面に何度も出さない）
+let lastErr = ''; let lastErrAt = 0;
+setInterval(() => {
+  try { tick(); }
+  catch (e) {
+    console.error(e);
+    const msg = (e as Error).message; const now = performance.now();
+    if (msg !== lastErr || now - lastErrAt > 60_000) { lastErr = msg; lastErrAt = now; post({ t: 'error', msg: `計算処理でエラーが起きました：${msg}` }); }
+  }
+}, 33);
 
 self.onmessage = async (ev: MessageEvent<ToWorker>) => {
   const m = ev.data;
@@ -161,7 +170,7 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
         post({ t: 'hud', hud: hud(sim) });
         // 操作した内容（名前・方針・設定など）は数秒以内に保存する
         lastSave = Math.min(lastSave, performance.now() - AUTOSAVE_MS + 3000);
-        if (['foundColony', 'land', 'search', 'mates', 'rename-slot', 'settings'].includes(m.name)) void save('操作');
+        if (['foundColony', 'land', 'search', 'mates', 'rename-slot', 'settings', 'restart'].includes(m.name)) void save('操作');
         break;
       }
       case 'save': await save(m.reason ?? '画面の状態変化'); break;
